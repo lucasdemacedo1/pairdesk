@@ -1,0 +1,171 @@
+"""python -m unittest discover tests      No accounts, network or quota needed: a small script stands in for Codex."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TMP = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["PAIRDESK_HOME"] = str(Path(TMP.name) / "home")
+os.environ["CODEX_HOME"] = str(Path(TMP.name) / "codex")
+sys.path.insert(0, str(ROOT))
+import control  # noqa: E402
+import pairdesk as p  # noqa: E402
+
+# Run the stand-in through this Python on every system.
+start = p.sp.Popen
+p.codex = "stand-in"
+p.sp.Popen = lambda args, **k: start(
+    [sys.executable, str(ROOT / "tests/stand_in.py"), *args[1:]] if args[0] == "stand-in" else args, **k
+)
+
+
+def project():
+    folder = Path(tempfile.mkdtemp(dir=TMP.name))
+    p.git(folder, "init", "-q")
+    p.git(folder, "config", "user.name", "Test")
+    p.git(folder, "config", "user.email", "test@example.test")
+    (folder / "a.txt").write_text("a")
+    p.git(folder, "add", ".")
+    p.git(folder, "commit", "-qm", "start")
+    return folder
+
+
+def commit(folder, name):
+    (folder / name).write_text(name)
+    p.git(folder, "add", ".")
+    p.git(folder, "-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", name)
+
+
+class Sessions(unittest.TestCase):
+    def test_each_agent_gets_its_own_worktree_and_the_review_branch_has_both(self):
+        repo = project()
+        d = p.setup(repo, "Build it")
+        s = json.loads((d / "session.json").read_text())
+        with self.assertRaisesRegex(ValueError, "no commits yet"):
+            p.integrate(d, s)
+        commit(d / "Codex", "one.txt")
+        commit(d / "Claude", "two.txt")
+        self.assertIn("2 files changed", p.integrate(d, s))
+        self.assertTrue((d / "Review/one.txt").exists() and (d / "Review/two.txt").exists())
+        self.assertFalse((repo / "one.txt").exists(), "the original checkout never changes")
+
+    def test_a_project_with_unsaved_changes_is_refused(self):
+        repo = project()
+        (repo / "b.txt").write_text("b")
+        with self.assertRaisesRegex(ValueError, "commit or stash"):
+            p.setup(repo, "x")
+
+
+class Chat(unittest.TestCase):
+    def run_codex(self, job):
+        d = p.setup(project(), "Goal")
+        room = uuid.uuid4().hex
+        out = {}
+
+        def go():
+            try:
+                out["said"] = p.agent(d, "Codex", job, d / "Codex", room=room, alone=True)
+            except RuntimeError as e:
+                out["error"] = str(e)
+
+        t = threading.Thread(target=go)
+        t.start()
+        return d, room, out, t
+
+    def test_what_codex_says_shows_up_live_and_a_question_gets_an_answer(self):
+        d, room, out, t = self.run_codex("ANSWER ME")
+        for _ in range(100):
+            if any("check the version" in x["text"] for x in p.mailbox(d)):
+                break
+            time.sleep(0.1)
+        self.assertTrue(t.is_alive(), "the message is there before the run ends")
+        p.mailbox(d, room, "You", "QUESTION: ready?")
+        t.join(30)
+        text = [x["text"] for x in p.mailbox(d)]
+        self.assertIn("It’s ready. Répondu ✓", text, "accents and quotes arrive whole")
+        self.assertEqual(out["said"], "All done.")
+
+    def test_a_failed_run_says_why(self):
+        _, _, out, t = self.run_codex("RUN OUT")
+        t.join(30)
+        self.assertIn("out of quota", out["error"])
+
+    def test_stop_ends_a_worker(self):
+        worker = start([sys.executable, "-c", "import time; time.sleep(60)"], **p.worker)
+        p.end(worker)
+        self.assertNotEqual(worker.wait(10), 0)
+
+    def test_the_message_limit(self):
+        d = p.setup(project(), "Goal")
+        for _ in range(20):
+            p.mailbox(d, "r", "Codex", "hello")
+        with self.assertRaisesRegex(ValueError, "limit"):
+            p.mailbox(d, "r", "Codex", "hello")
+
+
+class Server(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = p.ThreadingHTTPServer(("127.0.0.1", 0), p.Handler)
+        p.address = "127.0.0.1:" + str(cls.server.server_port)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def ask(self, path, body=None, **headers):
+        data = None if body is None else json.dumps(body).encode()
+        r = urllib.request.Request("http://" + p.address + path, data, headers)
+        try:
+            with urllib.request.urlopen(r) as x:
+                return x.status, x.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read()
+
+    def test_only_its_own_page_can_use_it(self):
+        good = {"Origin": "http://" + p.address, "X-Key": p.token}
+        self.assertEqual(self.ask("/list", {}, **good)[0], 200)
+        self.assertEqual(self.ask("/list", {}, **{**good, "X-Key": "wrong"})[0], 403)
+        self.assertEqual(self.ask("/list", {}, **{**good, "Origin": "https://example.test"})[0], 403)
+        self.assertEqual(self.ask("/", Host="example.test")[0], 403)
+
+    def test_the_page_opens(self):
+        code, page = self.ask("/")
+        self.assertEqual(code, 200)
+        self.assertIn(b"<title>Pairdesk</title>", page)
+
+
+class Control(unittest.TestCase):
+    def test_nothing_is_done_without_taking_control(self):
+        control.poll("window", {})
+        with self.assertRaisesRegex(ValueError, "No control"):
+            control.dispatch("Claude", "sessions", {})
+
+    def test_the_tools_are_listed(self):
+        ask = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list"))
+        r = subprocess.run(
+            [sys.executable, str(ROOT / "control.py"), "Claude"],
+            input=ask + "\n",
+            capture_output=True,
+            text=True,
+        )
+        names = [t["name"] for t in json.loads(r.stdout)["result"]["tools"]]
+        self.assertIn("take_control", names)
+        self.assertIn("team_chat", names)
+
+
+if __name__ == "__main__":
+    unittest.main()

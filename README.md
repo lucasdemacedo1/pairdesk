@@ -1,0 +1,84 @@
+# Pairdesk
+
+Run Codex and Claude Code side by side on one Git project. Each agent works on its own branch in its own folder, they talk to each other in a team chat you can read and write in, and nothing touches your checkout until you merge it.
+
+![Pairdesk with a session open](docs/pairdesk.png)
+
+- **Separate worktrees.** Every session makes one branch per agent. Your own files stay as they are.
+- **A team chat.** What Codex says while it works shows up live. The agents ask each other questions, and you can answer or steer them.
+- **Auto-plan.** Describe the goal and Codex splits it into two jobs that don't overlap, or write the jobs yourself.
+- **Review branch.** Combine both agents' commits on a third branch, and have Codex review the result.
+- **Hands-off control.** An assistant that speaks MCP, such as Claude or Codex, can run Pairdesk for you: open a session, hand out jobs, read the chat.
+
+It runs on your computer. There is no Pairdesk server and no account. The agents use your own Codex and Claude Code sign-ins and count against your own plans.
+
+## What you need
+
+- Python 3.10 or newer, with tkinter for the folder picker
+- Git
+- [Codex CLI](https://github.com/openai/codex) and [Claude Code](https://docs.claude.com/en/docs/claude-code), both signed in. One of them is enough if you only run that one.
+- Node.js, only for the icons and the font (optional)
+
+## Start it
+
+```
+git clone https://github.com/lucasdemacedo1/pairdesk
+cd pairdesk
+npm install
+python pairdesk.py
+```
+
+A window opens in your browser. On Windows it opens as its own app window if Microsoft Edge is installed.
+
+1. Choose a repository. It has to be the top folder, with nothing uncommitted.
+2. Say what you want built and press **Create worktrees**.
+3. Press **Auto-plan with Codex**, or write each agent's job and the shared instructions.
+4. Press **Run both**, or run one.
+5. Open **Git & review** to combine the two branches and look at the result.
+
+## Let an assistant drive it
+
+`control.py` is an MCP server that passes commands to the open Pairdesk window. Add it to the assistant you talk to:
+
+```
+claude mcp add pairdesk_control -- python /path/to/pairdesk/control.py Claude
+codex mcp add pairdesk_control -- python /path/to/pairdesk/control.py Codex
+```
+
+Then say "Take control of Pairdesk." Control ends after 15 minutes without a command, or when you press **Voice control**, then **Disconnect controller**.
+
+## Settings
+
+| Variable | What it does |
+|---|---|
+| `PAIRDESK_HOME` | Where sessions, worktrees and chats are kept. Normally `work` next to the code. |
+| `PAIRDESK_CODEX` | Path to the Codex command line tool, if it isn't on your PATH. |
+| `PAIRDESK_CLAUDE` | Path to Claude Code, if it isn't on your PATH. |
+
+## Before you run it, know this
+
+- **The agents change files and run commands without asking.** Codex runs with approvals off, inside its workspace sandbox. Claude Code runs with file edits accepted. Use Pairdesk only on projects you trust.
+- Your project's content goes to the providers whose agents you run. In a paired run, both can see the team chat.
+- The page only listens on `127.0.0.1`, and only its own window has the key to use it.
+- Chats and logs are kept as plain files under `PAIRDESK_HOME`. Delete a session's folder to remove them, then run `git worktree prune` in your project.
+
+## How it fits together
+
+| File | What it is |
+|---|---|
+| `pairdesk.py` | The local server: sessions, worktrees, running the agents |
+| `pairdesk.html` | The page |
+| `relay.py` | The team chat, as a small MCP server each agent gets |
+| `control.py` | The MCP server for an assistant that drives Pairdesk |
+
+No Python packages to install. Run the tests with `python -m unittest discover tests`. They use a small script in place of Codex, so they need no account and cost nothing.
+
+## Where it runs
+
+It was built on Windows. The tests are set to run on Windows, macOS and Linux for every change, but macOS and Linux are new, so please open an issue if something doesn't work. Pull requests are welcome.
+
+## License
+
+Copyright © 2026 Lucas de Macedo. Pairdesk is free software under the [GNU General Public License](LICENSE), version 3 or any later version. You can use, change and share it. If you share a changed version, share its source under the same license. It comes with no warranty.
+
+Pairdesk is an independent project. It isn't made or endorsed by OpenAI or Anthropic.
