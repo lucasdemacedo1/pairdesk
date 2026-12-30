@@ -38,14 +38,56 @@ A window opens in your browser. On Windows it opens as its own app window if Mic
 
 ## Let an assistant drive it
 
-`control.py` is an MCP server that passes commands to the open Pairdesk window. Add it to the assistant you talk to:
+The assistant you already talk to can run Pairdesk for you: open a project, hand out the jobs, read the team chat and tell you how it's going. It does that over MCP, the standard way to give an assistant new tools.
 
-```
-claude mcp add pairdesk_control -- python /path/to/pairdesk/control.py Claude
-codex mcp add pairdesk_control -- python /path/to/pairdesk/control.py Codex
-```
+![The guide that connects an assistant](docs/connect.png)
 
-Then say "Take control of Pairdesk." Control ends after 15 minutes without a command, or when you press **Voice control**, then **Disconnect controller**.
+**The easy way:** open Pairdesk and press **Connect an assistant**. Pick Claude Code, Codex or Claude Desktop and follow the three steps. The window closes by itself once the assistant is connected.
+
+**By hand:**
+
+1. Add the server. Use the full path to `control.py`, and `python3` if that's what your system calls it.
+
+   Claude Code:
+
+   ```
+   claude mcp add --scope user --transport stdio pairdesk_control -- python /path/to/pairdesk/control.py Claude
+   ```
+
+   Codex:
+
+   ```
+   codex mcp add pairdesk_control -- python /path/to/pairdesk/control.py Codex
+   ```
+
+   Claude Desktop: Settings, Developer, **Edit Config**, then add
+
+   ```json
+   {
+     "mcpServers": {
+       "pairdesk_control": {
+         "command": "python",
+         "args": ["/path/to/pairdesk/control.py", "Claude"]
+       }
+     }
+   }
+   ```
+
+2. Start the assistant again. It loads new tools only when it starts. In Claude Code or Codex, `/mcp` lists what it has.
+3. Say "Take control of Pairdesk." Then tell it which project, and what you want built.
+
+Control ends after 15 minutes without a command, when you say "Release Pairdesk," or when you press **Disconnect** in the window. Running agents keep working.
+
+**If it doesn't connect**
+
+| What you see | What to do |
+|---|---|
+| The assistant says it has no such tool | Start a new conversation. If you run the command yourself on Windows, use Command Prompt: PowerShell can drop the two dashes. |
+| "Open Pairdesk and try again" | The window is closed. Start `python pairdesk.py`. |
+| "No control" | Say "Take control of Pairdesk" first. Another assistant may have taken over. |
+| It worked, then you moved the folder | Press **Connect an assistant** and add it again. |
+
+To take it out: `claude mcp remove --scope user pairdesk_control` or `codex mcp remove pairdesk_control`.
 
 ## Settings
 

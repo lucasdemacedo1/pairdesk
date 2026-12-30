@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 TMP = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -165,6 +166,36 @@ class Control(unittest.TestCase):
         names = [t["name"] for t in json.loads(r.stdout)["result"]["tools"]]
         self.assertIn("take_control", names)
         self.assertIn("team_chat", names)
+
+    def test_connecting_claude_code_adds_this_copy_for_every_project(self):
+        folder = Path(tempfile.mkdtemp(dir=TMP.name))
+        f = folder / ".claude.json"
+        old = {"mcpServers": {"pairdesk_control": {"command": "python", "args": ["/old/control.py", "Claude"]}}}
+        f.write_text(json.dumps(old))
+        ran = []
+
+        def call(where, *args):
+            ran.append(args)
+            start = list(args[args.index("--") + 1 :])
+            f.write_text(json.dumps({"mcpServers": {"pairdesk_control": dict(command=start[0], args=start[1:])}}))
+
+        with (
+            mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(folder)}),
+            mock.patch.object(p, "cli", sys.executable),
+            mock.patch.object(p, "call", call),
+        ):
+            self.assertFalse(p.added("Claude"), "an old copy somewhere else doesn't count")
+            self.assertTrue(p.connect("Claude")["Claude"]["added"])
+            p.connect("Claude")
+        self.assertEqual(len(ran), 1, "added once")
+        self.assertEqual(ran[0][1:5], ("mcp", "add", "--scope", "user"))
+        self.assertIn("PAIRDESK_HOME=" + p.home.as_posix(), ran[0])
+
+    def test_connecting_says_when_the_assistant_is_missing(self):
+        with mock.patch.object(p, "codex", "not-installed-here"), self.assertRaisesRegex(ValueError, "wasn't found"):
+            p.connect("Codex")
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            p.connect("rm")
 
 
 if __name__ == "__main__":

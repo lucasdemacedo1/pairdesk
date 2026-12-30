@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import secrets
+import shlex
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import control
@@ -107,6 +108,68 @@ def controls():
     # When Codex can also drive Pairdesk (see the README), a worker must not: it would be giving itself orders.
     f = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
     return f.exists() and "mcp_servers.pairdesk_control" in f.read_text(encoding="utf8", errors="replace")
+
+
+def lever(who):
+    # The MCP server that lets an assistant drive Pairdesk: how to start it, and the command that adds it to Claude Code or Codex.
+    start = [control.python(), (here / "control.py").as_posix(), "Codex" if who == "Codex" else "Claude"]
+    env = {"PAIRDESK_HOME": home.as_posix()} if os.environ.get("PAIRDESK_HOME") else {}
+    pairs = [x for k, v in env.items() for x in ("--env", k + "=" + v)]
+    if who == "Codex":
+        add = ["mcp", "add", "pairdesk_control", *pairs, "--", *start]
+    else:  # for every project, not only the folder it was added from
+        add = ["mcp", "add", "--scope", "user", *pairs, "--transport", "stdio", "pairdesk_control", "--", *start]
+    return start, env, add
+
+
+def added(who):
+    # Only this copy of Pairdesk counts: an older one elsewhere would open the wrong window.
+    if who == "Codex":
+        f = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+    else:
+        f = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"
+    try:
+        text = f.read_text(encoding="utf8", errors="replace")
+        if who == "Claude":
+            text = json.dumps((json.loads(text).get("mcpServers") or {}).get("pairdesk_control") or {})
+    except (OSError, ValueError):
+        return False
+    text = text.replace("\\\\", "/").replace("\\", "/")
+    return (who == "Claude" or "pairdesk_control" in text) and (here / "control.py").as_posix() in text
+
+
+def assistants():
+    quote = sp.list2cmdline if windows else shlex.join
+    out = {}
+    for who, exe in [("Claude", cli), ("Codex", codex)]:
+        out[who] = dict(
+            found=bool(shutil.which(exe)), added=added(who), command=quote([who.lower(), *lever(who)[2]])
+        )
+    start, env, _ = lever("Claude")
+    server = dict(command=start[0], args=start[1:], **({"env": env} if env else {}))
+    out["Desktop"] = dict(command=json.dumps({"mcpServers": {"pairdesk_control": server}}, indent=2))
+    return out
+
+
+def connect(who):
+    if who not in agents:
+        raise ValueError("Unknown assistant")
+    exe = cli if who == "Claude" else codex
+    if not shutil.which(exe):
+        raise ValueError(who + " wasn't found on this computer. Install it and sign in, then try again.")
+    start, env, add = lever(who)
+    ask = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list"))
+    try:  # start it once here, so a problem shows now and not later in the assistant
+        r = sp.run(start, input=ask + "\n", capture_output=True, encoding="utf8", timeout=20, **hidden)
+        json.loads(r.stdout)["result"]["tools"]
+    except (ValueError, KeyError, sp.TimeoutExpired):
+        raise ValueError("Pairdesk's own control program didn't start. Check that control.py is next to pairdesk.py.")
+    if who == "Claude" and not added(who):
+        # Claude Code refuses a name it already has. This takes out one that points to another copy.
+        sp.run([exe, "mcp", "remove", "--scope", "user", "pairdesk_control"], cwd=home, capture_output=True, stdin=sp.DEVNULL, timeout=60, **hidden)
+    if not added(who):
+        call(home, exe, *add)
+    return assistants()
 
 
 def channel(d, w, r):
@@ -326,6 +389,10 @@ def api(a, m):
             raise ValueError('Run "claude auth login" in a terminal, then press Refresh status.')
         sp.Popen([str(cli), "auth", "login"], cwd=home, creationflags=sp.CREATE_NEW_CONSOLE)
         return
+    if a == "assistants":
+        return assistants()
+    if a == "connect":
+        return connect(m.get("who"))
     if a == "auth":
         try:
             call(home, cli, "auth", "status", "--text")
