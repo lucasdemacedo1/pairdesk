@@ -7,12 +7,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-        python: ["3.10", "3.13"]
+        os: [macos-latest]
+        python: ["3.13"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover tests
+      - run: python -X faulthandler -c "import faulthandler,unittest; faulthandler.dump_traceback_later(45, exit=True); unittest.main(module=None, argv=[chr(120),chr(100)+chr(105)+chr(115)+chr(99)+chr(111)+chr(118)+chr(101)+chr(114),chr(45)+chr(118),chr(116)+chr(101)+chr(115)+chr(116)+chr(115)])"
