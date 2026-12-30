@@ -89,6 +89,14 @@ Control ends after 15 minutes without a command, when you say "Release Pairdesk,
 
 To take it out: `claude mcp remove --scope user pairdesk_control` or `codex mcp remove pairdesk_control`.
 
+## Threads (a test)
+
+![Two agents as threads through time](docs/threads.png)
+
+Press **Threads** to see a run as two threads through time. Messages cross between them, a thread gets thicker where its agent is busy, and the two pull together where both agents changed the same file. Click a mark to see the message, the command and what it printed, or the change itself. Zoom in for more labels, or press **Replay** to watch it again. **See a sample run** shows a made-up one.
+
+Each step is kept in the session's `events.jsonl`, on your computer.
+
 ## Settings
 
 | Variable | What it does |
@@ -110,6 +118,7 @@ To take it out: `claude mcp remove --scope user pairdesk_control` or `codex mcp 
 |---|---|
 | `pairdesk.py` | The local server: sessions, worktrees, running the agents |
 | `pairdesk.html` | The page |
+| `threads.js` | The threads view, which also works on its own page. `sample.js` is its made-up run |
 | `relay.py` | The team chat, as a small MCP server each agent gets |
 | `control.py` | The MCP server for an assistant that drives Pairdesk |
 

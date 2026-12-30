@@ -96,6 +96,34 @@ class Chat(unittest.TestCase):
         self.assertIn("It’s ready. Répondu ✓", text, "accents and quotes arrive whole")
         self.assertEqual(out["said"], "All done.")
 
+    def test_the_story_has_both_agents_what_they_changed_and_what_failed(self):
+        d = p.setup(project(), "Goal")
+        room = uuid.uuid4().hex
+        other = p.Steps(d, "Claude", d / "Claude")
+        other.add("start")  # both at work, so it's one run
+        p.agent(d, "Codex", "CHANGE", d / "Codex", room=room)
+        with mock.patch.object(p, "cli", "stand-in"):
+            self.assertEqual(p.agent(d, "Claude", "x", d / "Claude", room=room), "The page is done.")
+        p.mailbox(d, room, "You", "Thanks")
+        steps = p.story(d)
+        kinds = [(e["who"], e["kind"]) for e in steps]
+        for step in [("Codex", "start"), ("Codex", "send"), ("Codex", "end"), ("Claude", "say"), ("You", "send")]:
+            self.assertIn(step, kinds)
+        edits = {e["who"]: e for e in steps if e["kind"] == "edit"}
+        self.assertEqual([e["files"] for e in edits.values()], [["a.txt"], ["a.txt"]], "the same file, by its place in the project")
+        self.assertIn("+from Codex", edits["Codex"]["detail"])
+        self.assertIn("+from Claude", edits["Claude"]["detail"])
+        runs = {e["who"]: e for e in steps if e["kind"] == "run"}
+        self.assertEqual((runs["Codex"]["text"], runs["Codex"]["ok"]), ("npm test", True))
+        self.assertEqual((runs["Claude"]["ok"], runs["Claude"]["detail"]), (False, "1 failed"))
+        other.add("start")  # a new run, later
+        self.assertEqual([e["kind"] for e in p.story(d) if e["who"] == "Claude"], ["start"])
+
+    def test_the_commands_codex_wraps_are_shown_plainly(self):
+        self.assertEqual(p.plain("/bin/bash -lc 'npm test'"), "npm test")
+        self.assertEqual(p.plain('"C:\\\\Windows\\\\powershell.exe" -Command "git status"'), "git status")
+        self.assertEqual(p.plain("ls"), "ls")
+
     def test_a_failed_run_says_why(self):
         _, _, out, t = self.run_codex("RUN OUT")
         t.join(30)
