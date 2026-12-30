@@ -96,6 +96,53 @@ class Chat(unittest.TestCase):
         self.assertIn("It’s ready. Répondu ✓", text, "accents and quotes arrive whole")
         self.assertEqual(out["said"], "All done.")
 
+    def test_the_story_has_both_agents_what_they_changed_and_what_failed(self):
+        d = p.setup(project(), "Goal")
+        room = uuid.uuid4().hex
+        codex = threading.Thread(target=p.agent, args=(d, "Codex", "CHANGE ANSWER ME", d / "Codex"), kwargs=dict(room=room))
+        with mock.patch.object(p, "cli", "stand-in"):
+            codex.start()  # it waits for the question, so both are at work together and it's one run
+            while not any(e["who"] == "Codex" for e in p.story(d)):
+                time.sleep(0.05)
+            self.assertEqual(p.agent(d, "Claude", "x", d / "Claude", room=room), "The page is done.")
+        p.mailbox(d, room, "You", "QUESTION")
+        codex.join()
+        steps = p.story(d)
+        kinds = [(e["who"], e["kind"]) for e in steps]
+        for step in [("Codex", "start"), ("Codex", "send"), ("Codex", "end"), ("Claude", "say"), ("You", "send")]:
+            self.assertIn(step, kinds)
+        edits = {e["who"]: e["code"] for e in steps if e["kind"] == "edit"}
+        self.assertEqual(edits["Codex"], [dict(file="a.txt", before="a", after="a\nfrom Codex\n")])
+        self.assertEqual(edits["Claude"], [dict(file="a.txt", before="a", after="a\nfrom Claude\n")], "the same file, by its place in the project")
+        runs = {e["who"]: e for e in steps if e["kind"] == "run"}
+        self.assertEqual((runs["Codex"]["text"], runs["Codex"]["ok"]), ("npm test", True))
+        self.assertEqual((runs["Claude"]["ok"], runs["Claude"]["detail"]), (False, "1 failed"))
+        p.Steps(d, "Claude", d / "Claude").add("start")  # a new run, later
+        self.assertEqual([(e["who"], e["kind"]) for e in p.story(d) if e["kind"] == "start"], [("Claude", "start")])
+
+    def test_a_step_keeps_the_file_before_and_after_and_nothing_outside_the_project(self):
+        d = p.setup(project(), "Goal")
+        steps = p.Steps(d, "Codex", d / "Codex")
+        (d / "Codex" / "new.txt").write_text("one\n")
+        steps.edit(["new.txt", "../session.json", str(d / "session.json")])
+        (d / "Codex" / "new.txt").write_text("two\n")
+        steps.edit(["new.txt"])
+        (d / "Codex" / "photo.png").write_bytes(b"\x89PNG\xff\xfe")
+        steps.edit(["photo.png"])
+        saved = [json.loads(x)["code"] for x in (d / "events.jsonl").read_text(encoding="utf8").splitlines()]
+        self.assertEqual(saved, [[dict(file="new.txt", before="", after="one\n")], [dict(file="new.txt", before="one\n", after="two\n")]])
+
+    def test_light_or_dark_is_remembered(self):
+        p.api("theme", dict(theme="dark"))
+        self.assertEqual((p.home / "theme").read_text(), "dark")
+        p.api("theme", dict(theme="<script>"))
+        self.assertEqual((p.home / "theme").read_text(), "dark")
+
+    def test_the_commands_codex_wraps_are_shown_plainly(self):
+        self.assertEqual(p.plain("/bin/bash -lc 'npm test'"), "npm test")
+        self.assertEqual(p.plain('"C:\\\\Windows\\\\powershell.exe" -Command "git status"'), "git status")
+        self.assertEqual(p.plain("ls"), "ls")
+
     def test_a_failed_run_says_why(self):
         _, _, out, t = self.run_codex("RUN OUT")
         t.join(30)

@@ -4,11 +4,16 @@ Run Codex and Claude Code side by side on one Git project. Each agent works on i
 
 ![Pairdesk with a session open](docs/pairdesk.png)
 
+![The live view: Codex and Claude as cursors in the same file, with a line both changed](docs/live.png)
+
 - **Separate worktrees.** Every session makes one branch per agent. Your own files stay as they are.
 - **A team chat.** What Codex says while it works shows up live. The agents ask each other questions, and you can answer or steer them.
+- **A live view.** Open **Live** and watch both agents as named cursors in the real code: what they type, the tests they run, what they say. If both change the same line, it's marked. Drag the timeline to play the last run again.
 - **Auto-plan.** Describe the goal and Codex splits it into two jobs that don't overlap, or write the jobs yourself.
 - **Review branch.** Combine both agents' commits on a third branch, and have Codex review the result.
 - **Hands-off control.** An assistant that speaks MCP, such as Claude or Codex, can run Pairdesk for you: open a session, hand out jobs, read the chat.
+
+Light or dark follows your system. The button at the top right switches it.
 
 It runs on your computer. There is no Pairdesk server and no account. The agents use your own Codex and Claude Code sign-ins and count against your own plans.
 
@@ -89,6 +94,12 @@ Control ends after 15 minutes without a command, when you say "Release Pairdesk,
 
 To take it out: `claude mcp remove --scope user pairdesk_control` or `codex mcp remove pairdesk_control`.
 
+## Watch them work
+
+Press **Live** in the sidebar. While a run is going it follows both agents; afterwards it plays the last run back. Press a file to stay on it, and press it again to follow the agents. **See a sample run** shows a made-up one.
+
+What it shows is kept in the session's folder on your computer (`events.jsonl`), including the text of the files the agents opened or changed. Files over about 200,000 characters and pictures are left out.
+
 ## Settings
 
 | Variable | What it does |
@@ -110,6 +121,7 @@ To take it out: `claude mcp remove --scope user pairdesk_control` or `codex mcp 
 |---|---|
 | `pairdesk.py` | The local server: sessions, worktrees, running the agents |
 | `pairdesk.html` | The page |
+| `stage.js` | The live view, which also works on its own page. `sample.js` is its made-up run |
 | `relay.py` | The team chat, as a small MCP server each agent gets |
 | `control.py` | The MCP server for an assistant that drives Pairdesk |
 

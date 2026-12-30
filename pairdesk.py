@@ -14,10 +14,13 @@ import os
 import re
 import sys
 import secrets
+import sqlite3
+import contextlib
 import shlex
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import control
+import relay
 from relay import mailbox, record
 
 windows = os.name == "nt"
@@ -195,7 +198,138 @@ def channel(d, w, r):
     ]  # its two chat tools only: nobody can answer a question about them here
 
 
-def speak(p, prompt, d, room, log):
+class Steps:
+    # What an agent did and when, one line per step in events.jsonl. The live page plays them.
+    def __init__(self, d, w, folder):
+        self.d, self.w, self.folder, self.open, self.seen = d, w, Path(folder), {}, {}
+        self.s = json.loads((d / "session.json").read_text())
+
+    def add(self, kind, text="", files=(), ok=True, detail="", code=()):
+        e = dict(t=time.time(), who=self.w, kind=kind, text=text[:1500], files=list(files)[:12], ok=ok, detail=detail[:6000], code=list(code))
+        with lock, (self.d / "events.jsonl").open("a", encoding="utf8") as f:
+            f.write(json.dumps(e) + "\n")
+
+    def code(self, paths):
+        # Each file as this agent last knew it and as it is now
+        out = []
+        for x in paths[:12]:
+            try:
+                f = (self.folder / x).resolve()
+                x = f.relative_to(self.folder.resolve()).as_posix()
+            except (ValueError, OSError):
+                continue  # outside the project
+            try:
+                now = f.read_text(encoding="utf8") if f.is_file() else ""
+            except (UnicodeDecodeError, OSError):
+                continue  # a picture, say
+            if x not in self.seen:
+                try:
+                    self.seen[x] = sp.run(["git", "show", self.s["base"] + ":" + x], cwd=self.folder, capture_output=True, check=True, **hidden).stdout.decode("utf8").replace("\r\n", "\n")
+                except (sp.CalledProcessError, UnicodeDecodeError):
+                    self.seen[x] = ""  # a new file
+            before, self.seen[x] = self.seen[x], now
+            if len(before) + len(now) < 200_000:
+                out.append(dict(file=x, before=before, after=now))
+        return out
+
+    def edit(self, paths, ok=True):
+        code = self.code(paths)
+        if code:
+            self.add("edit", files=[c["file"] for c in code], ok=ok, code=code)
+
+    def codex(self, e):
+        item = e.get("item") if isinstance(e.get("item"), dict) else {}
+        if e.get("type") != "item.completed":
+            return
+        if item.get("type") == "command_execution":
+            self.add("run", plain(item.get("command")), ok=not item.get("exit_code"), detail=str(item.get("aggregated_output") or "")[-3000:])
+        elif item.get("type") == "file_change":
+            self.edit([c["path"] for c in item.get("changes") or [] if c.get("path")], item.get("status") != "failed")
+
+    def claude(self, e):
+        for c in (e.get("message") or {}).get("content") or []:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "text" and e.get("type") == "assistant" and c.get("text", "").strip():
+                self.add("say", c["text"].strip())
+            elif c.get("type") == "tool_use":
+                self.open[c.get("id")] = (c.get("name"), c.get("input") or {})
+            elif c.get("type") == "tool_result":
+                name, given = self.open.pop(c.get("tool_use_id"), ("", {}))
+                ok, out = not c.get("is_error"), c.get("content") or ""
+                if isinstance(out, list):
+                    out = "\n".join(x.get("text", "") for x in out if isinstance(x, dict))
+                if name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+                    self.edit([given.get("file_path") or given.get("notebook_path") or ""], ok)
+                elif name in ("Bash", "PowerShell"):
+                    self.add("run", str(given.get("command") or ""), ok=ok, detail=str(out)[-3000:])
+                elif name == "Read" and ok:
+                    code = [dict(c, before=c["after"]) for c in self.code([str(given.get("file_path") or "")])]
+                    if code:
+                        self.add("read", files=[c["file"] for c in code], code=code)
+
+
+def plain(command):
+    # Codex wraps what it runs: bash -lc '…' or powershell.exe -Command "…"
+    m = re.match(r"""^\S*(?:bash|zsh|sh|powershell\.exe|pwsh\S*)"? (?:-\w+ )*(['"])(.*)\1$""", str(command or ""), re.S)
+    return m[2] if m else str(command or "")
+
+
+def story(d):
+    f = d / "events.jsonl"
+    out = []
+    if f.exists():
+        for line in f.read_text(encoding="utf8").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass  # half written: it's there next time
+    going, first = set(), 0  # only the latest run: from the last start with nobody else at work
+    for i, e in enumerate(out):
+        if e["kind"] == "start":
+            if not going - {e["who"]}:
+                first = i
+            going.add(e["who"])
+        elif e["kind"] == "end":
+            going.discard(e["who"])
+    out = out[first:]
+    if not out:
+        return []
+    with contextlib.closing(sqlite3.connect(str(d / "thread.db"), timeout=8)) as db:
+        relay.table(db)
+        rows = db.execute("SELECT run,sender,stamp,body,live FROM posts ORDER BY id DESC LIMIT 400").fetchall()
+    for run, who, stamp, text, live in rows:
+        try:
+            t = time.mktime(time.strptime(time.strftime("%Y/") + stamp, "%Y/%m/%d %H:%M:%S"))
+        except ValueError:
+            continue
+        if run != "earlier" and t >= out[0]["t"] - 2:
+            out.append(dict(t=t, who=who if who in agents else "You", kind="say" if live else "send", text=text, files=[], ok=True, detail="", code=[]))
+    return sorted(out, key=lambda e: e["t"])
+
+
+def listen(p, prompt, log, steps):
+    # Claude Code reports each step as it goes too. Its last line is the answer.
+    threading.Thread(target=lambda: (p.stdin.write(prompt), p.stdin.close()), daemon=True).start()
+    result = ""
+    for line in p.stdout:
+        log.write(line)
+        log.flush()
+        try:
+            e = json.loads(line)
+        except ValueError:
+            result += line  # an older Claude Code answers in plain words
+            continue
+        if isinstance(e, dict):
+            steps.claude(e)
+            if e.get("type") == "result":
+                result = str(e.get("result") or "")
+    p.wait()
+    p.stdout.close()
+    return result
+
+
+def speak(p, prompt, d, room, log, steps):
     # Codex says what it is doing as it goes. Each message goes to the team chat the moment it is said; the rest goes to the log.
     def feed():
         try:
@@ -216,6 +350,8 @@ def speak(p, prompt, d, room, log):
             continue
         if not isinstance(e, dict):
             continue
+        if steps:
+            steps.codex(e)
         item = e.get("item") if isinstance(e.get("item"), dict) else {}
         if (
             e.get("type") == "item.completed"
@@ -268,7 +404,7 @@ def agent(d, w, prompt, folder, readonly=False, room=None, alone=False):
         else [codex, "exec", "-s", "read-only" if readonly else "workspace-write", "-"]
     )
     if w == "Claude":
-        args.append("--strict-mcp-config")
+        args += ["--strict-mcp-config", "--output-format", "stream-json", "--verbose"]
     # Nobody can answer an approval request here, so never ask: whatever the sandbox does not allow is refused. Name the Windows sandbox, or -s falls back to read-only.
     else:
         args[2:2] = (
@@ -300,14 +436,22 @@ You have a live Pairdesk MCP channel with your teammate. Before editing, use pai
         )
         active[w] = p
         bad = ""
+        steps = Steps(d, w, folder) if w in agents else None
+        if steps:
+            steps.add("start")
         try:
-            if live:
+            if w == "Claude":
+                with (d / "Claude.jsonl").open("w", encoding="utf8") as talk:
+                    result = listen(p, prompt, talk, steps)
+            elif live:
                 with (d / (w + ".jsonl")).open("w", encoding="utf8") as talk:
-                    result, bad = speak(p, prompt, d, room or uuid.uuid4().hex, talk)
+                    result, bad = speak(p, prompt, d, room or uuid.uuid4().hex, talk, steps)
             else:
                 result = p.communicate(prompt)[0]
         finally:
             active.pop(w, None)
+        if steps:
+            steps.add("end", result, ok=not p.returncode and bool(result.strip()))
         (d / (w + ".txt")).write_text(result, encoding="utf8")
         if p.returncode or not result.strip():
             raise RuntimeError(w + " stopped. " + (bad or result or log.read_text(encoding="utf8"))[-900:])
@@ -389,6 +533,10 @@ def api(a, m):
             raise ValueError('Run "claude auth login" in a terminal, then press Refresh status.')
         sp.Popen([str(cli), "auth", "login"], cwd=home, creationflags=sp.CREATE_NEW_CONSOLE)
         return
+    if a == "theme":
+        if m.get("theme") in ("light", "dark"):
+            (home / "theme").write_text(m["theme"])
+        return
     if a == "assistants":
         return assistants()
     if a == "connect":
@@ -450,6 +598,8 @@ def api(a, m):
     w = agents[i]
     if a == "copy":
         return [brief(s, t, i), str(d / w)]
+    if a == "story":
+        return story(d)
     if a == "thread":
         older(d)
         return mailbox(d)
@@ -469,6 +619,8 @@ def api(a, m):
 
 # From npm install. Without them the page still works, with plain buttons and the system font.
 extras = {
+    "/stage.js": (here / "stage.js", "application/javascript; charset=utf-8"),
+    "/sample.js": (here / "sample.js", "application/javascript; charset=utf-8"),
     "/icons.js": (ui / "lucide/dist/umd/lucide.min.js", "application/javascript"),
     "/font": (ui / "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2", "font/woff2"),
 }
@@ -491,7 +643,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") != address:
             return self.send_error(403)
         if self.path == "/":
-            return self.reply((here / "pairdesk.html").read_bytes(), "text/html; charset=utf-8")
+            page = (here / "pairdesk.html").read_text(encoding="utf8")
+            chosen = (home / "theme").read_text() if (home / "theme").exists() else ""
+            if chosen in ("light", "dark"):
+                page = page.replace("<html lang=en>", "<html lang=en data-theme=" + chosen + ">", 1)
+            return self.reply(page.encode("utf8"), "text/html; charset=utf-8")
         if self.path in extras:
             f, mime = extras[self.path]
             if f.exists():
