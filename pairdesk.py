@@ -717,6 +717,8 @@ def main():
                 "--app=" + url,
                 "--window-size=1250,880",
                 "--no-first-run",
+                # an extension that recolors pages would undo the light or dark button, and none of them should read this page
+                "--disable-extensions",
                 "--user-data-dir=" + str(home / "edge"),
             ]
         )
