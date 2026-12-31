@@ -67,6 +67,41 @@ class Sessions(unittest.TestCase):
             p.setup(repo, "x")
 
 
+class Settings(unittest.TestCase):
+    def test_the_file_next_to_the_code_is_used_and_the_environment_wins(self):
+        base = Path(tempfile.mkdtemp(dir=TMP.name)).resolve()
+        with mock.patch.object(control, "base", base), mock.patch.dict(os.environ):
+            os.environ.pop("PAIRDESK_HOME")
+            self.assertEqual(control.setting("home"), "")
+            (base / "settings.json").write_text('{"home": "../work", "codex": "codex-beta"}')
+            self.assertEqual(control.setting("home"), str(base.parent / "work"))
+            self.assertEqual(control.setting("codex"), "codex-beta")
+            os.environ["PAIRDESK_HOME"] = "elsewhere"
+            self.assertEqual(control.setting("home"), "elsewhere")
+            (base / "settings.json").write_text("{oops")
+            self.assertRaises(SystemExit, control.setting, "codex")
+
+    def test_codex_is_found_again_after_its_app_moved(self):
+        old, new = Path(TMP.name).resolve() / "codex-1.exe", Path(TMP.name).resolve() / "codex-2.exe"
+        with mock.patch.object(p, "codex", str(old)), mock.patch.object(p, "find_codex", return_value=str(new)):
+            self.assertEqual(p.codex_now(), str(new))
+
+    def test_the_codex_app_is_used_when_nothing_is_on_the_path(self):
+        app = Path(tempfile.mkdtemp(dir=TMP.name))
+        exe = app / "app/resources/codex.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+        with (
+            mock.patch.object(p, "windows", True),
+            mock.patch.object(p.shutil, "which", return_value=None),
+            mock.patch.object(p.sp, "run", return_value=mock.Mock(stdout=str(app) + "\n")) as ran,
+        ):
+            self.assertEqual(p.find_codex(), str(exe))
+            self.assertIn("Get-AppxPackage", ran.call_args.args[0][3])
+            ran.side_effect = OSError
+            self.assertEqual(p.find_codex(), "codex")
+
+
 class Chat(unittest.TestCase):
     def run_codex(self, job):
         d = p.setup(project(), "Goal")

@@ -105,8 +105,14 @@ What it shows is kept in the session's folder on your computer (`events.jsonl`),
 | Variable | What it does |
 |---|---|
 | `PAIRDESK_HOME` | Where sessions, worktrees and chats are kept. Normally `work` next to the code. |
-| `PAIRDESK_CODEX` | Path to the Codex command line tool, if it isn't on your PATH. |
+| `PAIRDESK_CODEX` | Path to the Codex command line tool, if it isn't on your PATH. On Windows the one inside the Codex app is found by itself. |
 | `PAIRDESK_CLAUDE` | Path to Claude Code, if it isn't on your PATH. |
+
+Or put them in a file called `settings.json` next to `pairdesk.py`. Paths can count from that folder:
+
+```json
+{ "home": "../my-sessions", "claude": "../tools/claude.exe" }
+```
 
 ## Before you run it, know this
 

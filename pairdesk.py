@@ -35,12 +35,45 @@ runs.mkdir(parents=True, exist_ok=True)
 
 
 def tool(name):
-    # PAIRDESK_CODEX and PAIRDESK_CLAUDE point at a command line tool that isn't on the PATH
-    return os.environ.get("PAIRDESK_" + name.upper()) or shutil.which(name) or name
+    # PAIRDESK_CODEX and PAIRDESK_CLAUDE, or settings.json, point at a command line tool that isn't on the PATH
+    return control.setting(name) or shutil.which(name) or name
+
+
+def codex_app():
+    # The Codex app for Windows brings the command line tool along, in a folder that changes with every update. Ask Windows where it is now.
+    if not windows:
+        return ""
+    ask = "(Get-AppxPackage OpenAI.Codex | Sort-Object { [version]$_.Version } | Select-Object -Last 1).InstallLocation"
+    try:
+        p = sp.run(
+            ["powershell", "-NoProfile", "-Command", ask],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            stdin=sp.DEVNULL,
+            **hidden,
+        )
+        exe = Path(p.stdout.strip()) / "app/resources/codex.exe"
+        return str(exe) if p.stdout.strip() and exe.exists() else ""
+    except (OSError, sp.SubprocessError):
+        return ""
+
+
+def find_codex():
+    found = tool("codex")
+    return found if found != "codex" else codex_app() or found
 
 
 cli = tool("claude")
-codex = tool("codex")
+codex = find_codex()
+
+
+def codex_now():
+    # the app can update, and move, while Pairdesk is open
+    global codex
+    if Path(codex).is_absolute() and not Path(codex).exists():
+        codex = find_codex()
+    return codex
 active = {}
 
 
@@ -401,7 +434,7 @@ def agent(d, w, prompt, folder, readonly=False, room=None, alone=False):
     args = (
         [str(cli), "-p", "--permission-mode", "acceptEdits"]
         if w == "Claude"
-        else [codex, "exec", "-s", "read-only" if readonly else "workspace-write", "-"]
+        else [codex_now(), "exec", "-s", "read-only" if readonly else "workspace-write", "-"]
     )
     if w == "Claude":
         args += ["--strict-mcp-config", "--output-format", "stream-json", "--verbose"]

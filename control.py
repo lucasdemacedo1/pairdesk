@@ -13,9 +13,28 @@ import contextlib
 import os
 
 base = Path(__file__).resolve().parent
-home = (
-    Path(os.environ.get("PAIRDESK_HOME") or base / "work").expanduser().resolve()
-)  # sessions, worktrees and chats live here
+
+
+def setting(name):
+    # PAIRDESK_HOME and the like, or the same thing in settings.json next to this file: {"home": "../work", "claude": "…"}.
+    # The file also reaches an assistant that starts this script on its own, without your environment.
+    found = os.environ.get("PAIRDESK_" + name.upper())
+    if found:
+        return found
+    try:
+        found = json.loads((base / "settings.json").read_text(encoding="utf-8-sig")).get(name)
+    except FileNotFoundError:
+        return ""
+    except (ValueError, AttributeError):
+        raise SystemExit("settings.json isn't valid JSON. Fix it or delete it.")
+    if not found:
+        return ""
+    path = Path(found).expanduser()
+    # a bare name such as codex is looked up on the PATH; anything else counts from this folder
+    return found if path.name == found else str((base / path).resolve())
+
+
+home = Path(setting("home") or base / "work").expanduser().resolve()  # sessions, worktrees and chats live here
 home.mkdir(parents=True, exist_ok=True)
 database = home / "control.sqlite"
 

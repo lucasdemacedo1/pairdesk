@@ -1,4 +1,5 @@
 work/
+settings.json
 node_modules/
 __pycache__/
 *.pyc
